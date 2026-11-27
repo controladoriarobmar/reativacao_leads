@@ -137,7 +137,8 @@ Regras obrigatórias:
 2. O único objetivo é gerar uma nova resposta do cliente: contextualize com o assunto parado e termine OBRIGATORIAMENTE com uma pergunta leve.
 3. NUNCA afirme ou prometa aprovação de financiamento/crédito.
 4. Só convide o cliente para visitar a loja se no histórico acima já constar claramente que ele recebeu uma pré-aprovação; caso contrário, apenas convide a retomar o atendimento.
-5. Não use markdown, asteriscos, aspas, quebras de linha ou emojis em excesso. Retorne apenas a frase pronta."""
+5. Não use markdown, asteriscos, aspas, quebras de linha ou emojis em excesso. Retorne apenas a frase pronta.
+6. Não tratar sobre parcelas e valores com o cliente."""
 
             texto_envio = chamar_gemini(prompt, ia_cfg)
             if not texto_envio:
