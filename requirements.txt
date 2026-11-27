@@ -1,4 +1,5 @@
 firebase-admin>=6.5.0
 google-cloud-firestore>=2.16.0
+google-cloud-secret-manager>=2.20.0
 requests>=2.31.0
 python-dateutil>=2.9.0
