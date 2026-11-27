@@ -41,8 +41,9 @@ def processar_leads_sem_resposta(cfg, meta_data, agora_utc, agora_br, clientes_p
     for loja_id in LOJAS_REDE:
         clientes_ref = db.collection("conversas").document(loja_id).collection("clientes")
         nome_loja = NOMES_LOJAS.get(loja_id, cfg.get("concessionaria", "Grupo Robmar"))
+        docs_clientes = list(clientes_ref.stream())
 
-        for doc in clientes_ref.stream():
+        for doc in docs_clientes:
             cliente_id = doc.id
             chave_unica = f"{loja_id}:{cliente_id}"
 
@@ -155,7 +156,8 @@ Regras obrigatórias de formato:
 1. Escreva NO MÁXIMO 1 LINHA CURTA de texto (até 120 caracteres), natural e direta para WhatsApp.
 2. Termine OBRIGATORIAMENTE com uma pergunta leve para incentivar a primeira resposta do cliente.
 3. NUNCA afirme ou prometa aprovação de financiamento/crédito.
-4. Não use markdown, asteriscos, aspas ou quebras de linha. Retorne apenas a frase pronta."""
+4. Não use markdown, asteriscos, aspas ou quebras de linha. Retorne apenas a frase pronta.
+5. Não tratar sobre parcelas e valores com o cliente."""
             else:
                 contexto_campanha = f"\nAnúncio/Interesse de origem: {interesse_anuncio}" if interesse_anuncio else ""
                 prompt = f"""Você é {nome_ia}, {cargo_ia} da {nome_loja}.
@@ -171,7 +173,8 @@ Regras obrigatórias:
 1. Escreva NO MÁXIMO 1 LINHA CURTA de texto (até 120 caracteres), natural e direta para WhatsApp.
 2. O único objetivo é gerar a primeira interação do cliente: contextualize com a mensagem inicial/veículo de interesse e termine OBRIGATORIAMENTE com uma pergunta leve.
 3. NUNCA afirme ou prometa aprovação de financiamento/crédito.
-4. Não use markdown, asteriscos, aspas, quebras de linha ou emojis em excesso. Retorne apenas a frase pronta."""
+4. Não use markdown, asteriscos, aspas, quebras de linha ou emojis em excesso. Retorne apenas a frase pronta.
+5. Não tratar sobre parcelas e valores com o cliente."""
 
             texto_envio = chamar_gemini(prompt, ia_cfg)
             if not texto_envio:
