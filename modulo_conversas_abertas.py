@@ -10,11 +10,15 @@ from config_e_servicos import (
     enviar_e_registrar_mensagem
 )
 
-# Cadência padrão em minutos caso não esteja definida no Firestore (intervalosAbandonoMinutos)
+# Cadência em minutos acumulados desde a última mensagem da loja/IA
 INTERVALOS_PADRAO_ABANDONO = {
-    "etapa_1": 180,   # 3 horas após a última mensagem da loja/IA
-    "etapa_2": 1440,  # 24 horas após o 1º follow-up (aproveita janela de 72h)
-    "etapa_3": 2880   # 48 horas após o 2º follow-up (aproveita janela de 72h)
+    "etapa_1": 30,    # 30 minutos
+    "etapa_2": 90,    # 90 minutos (1h30)
+    "etapa_3": 360,   # 6 horas
+    "etapa_4": 1380,  # 23 horas (antes de fechar janela de 24h)
+    "etapa_5": 2160,  # 36 horas
+    "etapa_6": 2640,  # 44 horas
+    "etapa_7": 4260   # 71 horas (antes de fechar janela de 72h)
 }
 
 def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, clientes_processados):
@@ -23,7 +27,6 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
     nome_ia = ia_cfg.get("identidadeNome", "Stella")
     cargo_ia = ia_cfg.get("cargoIdentidade", "Consultora Digital de Vendas")
 
-    # Permite controlar intervalos e total de etapas também pelo Firestore, se desejar
     intervalos_abandono = cfg.get("intervalosAbandonoMinutos", INTERVALOS_PADRAO_ABANDONO)
     max_etapas_abandono = int(cfg.get("totalEtapasAbandono", len(intervalos_abandono)))
 
@@ -40,10 +43,6 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
 
             dados = doc.to_dict()
             if lead_esta_finalizado(dados):
-                continue
-
-            etapa_abandono = int(dados.get("abandonoEtapa", 0))
-            if etapa_abandono >= max_etapas_abandono:
                 continue
 
             # Carrega as últimas 12 mensagens da conversa
@@ -71,16 +70,38 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
             if remetente_ultima in ["cliente", "client", "lead", "user", "usuario"]:
                 continue
 
+            # Se o cliente chegou a responder depois da última reativação, reinicia a régua da etapa 1
+            etapa_abandono = int(dados.get("abandonoEtapa", 0))
+            ultima_reativacao_ts = parse_timestamp_utc(dados.get("ultimaReativacaoEm"))
+            if etapa_abandono > 0 and ultima_reativacao_ts:
+                ts_ultima_cliente = None
+                for m in historico:
+                    if (m.get("sender") or "").lower() in ["cliente", "client", "lead", "user", "usuario"]:
+                        ts_ultima_cliente = parse_timestamp_utc(m.get("timestamp"))
+                        break
+                if ts_ultima_cliente and ts_ultima_cliente > ultima_reativacao_ts:
+                    etapa_abandono = 0
+
+            if etapa_abandono >= max_etapas_abandono:
+                continue
+
             # Valida se a janela (72h Campanha / 24h Orgânico / Ilimitado Direct) ainda está aberta
             janela_ok, horas_restantes, media_source = verificar_janela_aberta(dados, historico, agora_utc)
             if not janela_ok:
                 continue
 
-            ts_ultima = parse_timestamp_utc(ultima_msg.get("timestamp"))
-            if not ts_ultima:
+            # Calcula o silêncio a partir da última resposta do cliente (ou da última mensagem humana antes das reativações)
+            ts_referencia_silencio = parse_timestamp_utc(ultima_msg.get("timestamp"))
+            if etapa_abandono > 0:
+                for m in historico:
+                    if m.get("tipoAutomacao") != "resgate_conversa_aberta":
+                        ts_referencia_silencio = parse_timestamp_utc(m.get("timestamp"))
+                        break
+
+            if not ts_referencia_silencio:
                 continue
 
-            minutos_silencio = (agora_utc - ts_ultima).total_seconds() / 60.0
+            minutos_silencio = (agora_utc - ts_referencia_silencio).total_seconds() / 60.0
             proxima_etapa = etapa_abandono + 1
             tempo_exigido = intervalos_abandono.get(f"etapa_{proxima_etapa}")
 
@@ -105,17 +126,25 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
             nome_loja = NOMES_LOJAS.get(loja_id, "Grupo Robmar")
 
             prompt = f"""Você é {nome_ia}, {cargo_ia} da {nome_loja}.
-O cliente {nome_cliente} já havia iniciado atendimento conosco, mas parou de responder após a última mensagem.
-Esta é a tentativa de retomada nº {proxima_etapa} (ainda dentro da janela de atendimento).
+O cliente {nome_cliente} iniciou atendimento conosco, mas parou de responder.
+Esta é a tentativa de retomada nº {proxima_etapa} de {max_etapas_abandono}.
 
 Histórico recente da conversa:
 {historico_str}
 
-Instrução: Leia o contexto acima e escreva uma mensagem curta (2 a 3 frases) para WhatsApp retomando o assunto exato em que a conversa parou, incentivando o cliente a responder de forma natural e consultiva. Retorne apenas o texto da mensagem."""
+Regras obrigatórias:
+1. Escreva NO MÁXIMO 1 LINHA CURTA de texto (até 120 caracteres), natural e direta para WhatsApp.
+2. O único objetivo é gerar uma nova resposta do cliente: contextualize com o assunto parado e termine OBRIGATORIAMENTE com uma pergunta leve.
+3. NUNCA afirme ou prometa aprovação de financiamento/crédito.
+4. Só convide o cliente para visitar a loja se no histórico acima já constar claramente que ele recebeu uma pré-aprovação; caso contrário, apenas convide a retomar o atendimento.
+5. Não use markdown, asteriscos, aspas, quebras de linha ou emojis em excesso. Retorne apenas a frase pronta."""
 
             texto_envio = chamar_gemini(prompt, ia_cfg)
             if not texto_envio:
                 continue
+
+            # Garante que saia em apenas 1 linha limpa
+            texto_envio = " ".join(texto_envio.splitlines()).strip()
 
             agora_iso = agora_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
             sucesso = enviar_e_registrar_mensagem(
