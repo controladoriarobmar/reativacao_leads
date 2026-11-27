@@ -11,6 +11,8 @@ from config_e_servicos import (
     enviar_e_registrar_mensagem
 )
 
+CHAVES_CRIACAO = ["createdAt", "dataCriacao", "dataCadastro", "criadoEm", "timestamp", "dataEntrada"]
+
 def _normalizar_telefone_br(telefone):
     digits = "".join(filter(str.isdigit, str(telefone or "")))
     if not digits:
@@ -19,8 +21,32 @@ def _normalizar_telefone_br(telefone):
         return f"55{digits}"
     return digits
 
+def _obter_data_criacao_br(ag_doc, ag_dict):
+    # 1. Tenta ler dos campos gravados no documento
+    for chave in CHAVES_CRIACAO:
+        val = ag_dict.get(chave)
+        if not val:
+            continue
+        if isinstance(val, str) and len(val.strip()) == 10 and "-" in val:
+            return val.strip()
+        ts = parse_timestamp_utc(val)
+        if ts:
+            return ts.astimezone(FUSO_BR).strftime("%Y-%m-%d")
+
+    # 2. Fallback: usa o metadado nativo create_time do próprio documento no Firestore
+    if getattr(ag_doc, "create_time", None):
+        return ag_doc.create_time.astimezone(FUSO_BR).strftime("%Y-%m-%d")
+
+    return None
+
 def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_processados):
     print("\n📅 [MÓDULO 1] Verificando agendamentos ativos (apenas Visitas)...")
+
+    # Janela exclusiva para confirmação de visitas: 08:00 às 17:00
+    if agora_br.hour < 8 or agora_br.hour >= 17:
+        print("⛔ [MÓDULO 1] Fora da janela de confirmação de visitas (08:00 às 17:00). Pulando.")
+        return
+
     ia_cfg = cfg.get("iaConfig", {})
     nome_ia = ia_cfg.get("identidadeNome", "Stella")
     cargo_ia = ia_cfg.get("cargoIdentidade", "Consultora Digital de Vendas")
@@ -39,9 +65,22 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
     for ag_doc in agendamentos_stream:
         ag = ag_doc.to_dict()
 
-        # Filtra exclusivamente agendamentos do tipo VISITA (ignora LIGAÇÃO e RETORNO)
+        # Filtra exclusivamente agendamentos do tipo VISITA
         tipo_agendamento = str(ag.get("Tipo") or "").strip().upper()
         if tipo_agendamento != "VISITA":
+            continue
+
+        # Garante que o Status seja estritamente Agendada (ignora Confirmado, Cancelado, Realizado, Reagendado)
+        status_ag = str(ag.get("Status") or "").strip().lower()
+        if status_ag != "agendada":
+            continue
+
+        if str(ag.get("Confirmado", "")).lower() in ["sim", "true", "confirmado"]:
+            continue
+
+        # Regra: se o agendamento foi criado hoje, nunca dispara hoje (vale para hoje e para dias futuros)
+        data_criacao_str = _obter_data_criacao_br(ag_doc, ag)
+        if data_criacao_str == hoje_str:
             continue
 
         data_visita = ag.get("Data")
@@ -49,9 +88,6 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
         loja_id = ag.get("storeId") or "robmar-carros"
 
         if not data_visita or data_visita < hoje_str:
-            continue
-
-        if str(ag.get("Confirmado", "")).lower() in ["sim", "true", "confirmado"]:
             continue
 
         telefone = _normalizar_telefone_br(ag.get("Telefone"))
@@ -70,16 +106,16 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
             except ValueError:
                 pass
 
-            # Agendamentos do dia: insiste de 1 em 1 hora (60 minutos)
+            # Agendamentos do dia (criados em dias anteriores): insiste de 1 em 1 hora (60 minutos)
             if ultima_tentativa_ts:
                 minutos_desde_ultimo = (agora_utc - ultima_tentativa_ts).total_seconds() / 60.0
                 if minutos_desde_ultimo < 60.0:
                     continue
         else:
-            # Agendamentos futuros: acompanha com intervalo mínimo de 24h (1440 minutos)
+            # Agendamentos futuros (criados em dias anteriores): envia no máximo 1 vez por dia
             if ultima_tentativa_ts:
-                minutos_desde_ultimo = (agora_utc - ultima_tentativa_ts).total_seconds() / 60.0
-                if minutos_desde_ultimo < 1440.0:
+                data_ultimo_envio_br = ultima_tentativa_ts.astimezone(FUSO_BR).strftime("%Y-%m-%d")
+                if data_ultimo_envio_br == hoje_str:
                     continue
 
         doc_cliente_ref = db.collection("conversas").document(loja_id).collection("clientes").document(telefone)
@@ -138,7 +174,7 @@ Cliente: {nome_cliente}
 Veículo agendado: {veiculo}
 Situação: {contexto_momento}
 
-Escreva uma mensagem curta e natural para WhatsApp (máximo 3 frases), sem parecer robótica e sem usar colchetes."""
+Escreva uma mensagem curta e natural para WhatsApp (máximo 3 frases), sem parecer robótica, sem usar markdown/asteriscos e sem usar colchetes."""
 
         texto_envio = chamar_gemini(prompt, ia_cfg)
         if not texto_envio:
