@@ -155,7 +155,6 @@ def chamar_claude(prompt, ia_cfg):
     else:
         modelo_principal = modelo_cfg
 
-    temperatura = ia_cfg.get("temperatura", 0.6)
     max_tokens = ia_cfg.get("maxTokens", 300)
     system_prompt = ia_cfg.get(
         "systemPrompt",
@@ -174,7 +173,6 @@ def chamar_claude(prompt, ia_cfg):
         payload = {
             "model": modelo,
             "max_tokens": max_tokens,
-            "temperature": temperatura,
             "thinking": {"type": "disabled"},
             "system": system_prompt,
             "messages": [{"role": "user", "content": prompt}]
@@ -194,7 +192,7 @@ def chamar_claude(prompt, ia_cfg):
 
     return None
 
-# Mantém compatibilidade caso o main.py ainda importe ou chame chamar_gemini
+# Mantém compatibilidade caso os módulos ainda importem ou chamem chamar_gemini
 def chamar_gemini(prompt, ia_cfg):
     return chamar_claude(prompt, ia_cfg)
 
