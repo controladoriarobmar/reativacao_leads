@@ -6,17 +6,23 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import firebase_admin
 from google.cloud import firestore
+from google.cloud import secretmanager
 
 # =====================================================================
-# 1. INICIALIZAÇÃO FIREBASE / FIRESTORE
+# 1. INICIALIZAÇÃO FIREBASE / FIRESTORE & SECRET MANAGER
 # =====================================================================
 DATABASE_ID = os.getenv("DATABASE_ID", "ai-studio-59483fc8-da5a-456d-a48b-6ca587e00652")
+SECRET_ANTHROPIC_REATIVACAO = os.getenv(
+    "SECRET_ANTHROPIC_REATIVACAO",
+    "projects/956861334815/secrets/crm-reativacao-leads/versions/latest"
+)
 
 if not firebase_admin._apps:
     firebase_admin.initialize_app()
 
 db = firestore.Client(database=DATABASE_ID)
 FUSO_BR = ZoneInfo("America/Sao_Paulo")
+_CACHE_ANTHROPIC_KEY = None
 
 LOJAS_REDE = [
     "robmar-carros",
@@ -113,38 +119,84 @@ def lead_esta_finalizado(dados_cliente):
     return False
 
 # =====================================================================
-# 3. GERAÇÃO DE TEXTO VIA GEMINI REST API
+# 3. GERAÇÃO DE TEXTO VIA ANTHROPIC CLAUDE API (COM SECRET MANAGER)
 # =====================================================================
-def chamar_gemini(prompt, ia_cfg):
-    api_key = ia_cfg.get("geminiApiKey")
-    modelo_principal = ia_cfg.get("modelo", "gemini-3.8-flash")
+def _obter_chave_anthropic(ia_cfg=None):
+    global _CACHE_ANTHROPIC_KEY
+    if _CACHE_ANTHROPIC_KEY:
+        return _CACHE_ANTHROPIC_KEY
+
+    # 1. Tenta carregar do Google Cloud Secret Manager (padrão produção)
+    try:
+        sm_client = secretmanager.SecretManagerServiceClient()
+        response = sm_client.access_secret_version(request={"name": SECRET_ANTHROPIC_REATIVACAO})
+        chave = response.payload.data.decode("UTF-8").strip()
+        if chave:
+            _CACHE_ANTHROPIC_KEY = chave
+            return chave
+    except Exception as e:
+        print(f"⚠️ Aviso ao buscar secret no GCP Secret Manager: {e}")
+
+    # 2. Fallback opcional via variável de ambiente ou Firestore
+    chave_env = (os.getenv("ANTHROPIC_API_KEY") or (ia_cfg or {}).get("anthropicApiKey") or "").strip()
+    if chave_env:
+        _CACHE_ANTHROPIC_KEY = chave_env
+        return chave_env
+
+    raise Exception("Chave da Anthropic não encontrada no Secret Manager nem nas variáveis de ambiente!")
+
+def chamar_claude(prompt, ia_cfg):
+    api_key = _obter_chave_anthropic(ia_cfg)
+    modelo_cfg = ia_cfg.get("modelo", "")
+
+    # Se o Firestore ainda tiver configurado "gemini-...", força automaticamente o Claude Haiku 5.5
+    if not modelo_cfg or "gemini" in modelo_cfg.lower():
+        modelo_principal = "claude-haiku-5-5"
+    else:
+        modelo_principal = modelo_cfg
+
     temperatura = ia_cfg.get("temperatura", 0.6)
     max_tokens = ia_cfg.get("maxTokens", 300)
+    system_prompt = ia_cfg.get(
+        "systemPrompt",
+        "Você é um assistente comercial direto e cordial do Grupo Robmar. Responda apenas com a mensagem pronta para enviar ao cliente no WhatsApp, sem markdown, aspas ou explicações."
+    )
 
-    modelos_tentativa = list(dict.fromkeys([modelo_principal, "gemini-flash-lite-latest"]))
+    modelos_tentativa = list(dict.fromkeys([modelo_principal, "claude-haiku-4-5"]))
+    url = "https://api.anthropic.com/v1/messages"
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json"
+    }
 
     for modelo in modelos_tentativa:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={api_key}"
         payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": temperatura,
-                "maxOutputTokens": max_tokens
-            }
+            "model": modelo,
+            "max_tokens": max_tokens,
+            "temperature": temperatura,
+            "thinking": {"type": "disabled"},
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": prompt}]
         }
         try:
-            resp = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=15)
+            resp = requests.post(url, headers=headers, json=payload, timeout=20)
             if resp.status_code == 200:
                 dados = resp.json()
-                cands = dados.get("candidates", [])
-                if cands:
-                    return cands[0]["content"]["parts"][0]["text"].strip()
+                blocos = dados.get("content", [])
+                texto = "".join(b.get("text", "") for b in blocos if b.get("type") == "text").strip()
+                if texto:
+                    return texto
             else:
                 print(f"⚠️ Erro ao consultar {modelo} ({resp.status_code}): {resp.text}")
         except Exception as e:
             print(f"⚠️ Falha de conexão com {modelo}: {e}")
 
     return None
+
+# Mantém compatibilidade caso o main.py ainda importe ou chame chamar_gemini
+def chamar_gemini(prompt, ia_cfg):
+    return chamar_claude(prompt, ia_cfg)
 
 # =====================================================================
 # 4. DISPARO WHATSAPP CLOUD API E REGISTRO NO HISTÓRICO
