@@ -34,7 +34,8 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
 
     for loja_id in LOJAS_REDE:
         clientes_ref = db.collection("conversas").document(loja_id).collection("clientes")
-        for doc in clientes_ref.stream():
+        docs_clientes = list(clientes_ref.stream())
+        for doc in docs_clientes:
             cliente_id = doc.id
             chave_unica = f"{loja_id}:{cliente_id}"
 
