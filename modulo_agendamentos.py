@@ -174,7 +174,8 @@ Cliente: {nome_cliente}
 Veículo agendado: {veiculo}
 Situação: {contexto_momento}
 
-Escreva uma mensagem curta e natural para WhatsApp (máximo 3 frases), sem parecer robótica, sem usar markdown/asteriscos e sem usar colchetes."""
+Escreva uma mensagem curta e natural para WhatsApp (máximo 3 frases), sem parecer robótica, sem usar markdown/asteriscos e sem usar colchetes.
+Não envie em hipotese alguma na mensagem de confirmação a placa do veiculo."""
 
         texto_envio = chamar_gemini(prompt, ia_cfg)
         if not texto_envio:
