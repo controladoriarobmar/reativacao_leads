@@ -10,16 +10,44 @@ from config_e_servicos import (
     enviar_e_registrar_mensagem
 )
 
-# Cadência em minutos acumulados desde a última mensagem da loja/IA
+# Tempo de espera (em minutos) desde a última mensagem antes de disparar cada etapa
 INTERVALOS_PADRAO_ABANDONO = {
-    "etapa_1": 30,    # 30 minutos
-    "etapa_2": 90,    # 90 minutos (1h30)
-    "etapa_3": 360,   # 6 horas
-    "etapa_4": 1380,  # 23 horas (antes de fechar janela de 24h)
-    "etapa_5": 2160,  # 36 horas
-    "etapa_6": 2640,  # 44 horas
-    "etapa_7": 4260   # 71 horas (antes de fechar janela de 72h)
+    "etapa_1": 30,    # 30 minutos após última msg
+    "etapa_2": 90,    # 90 minutos após etapa 1
+    "etapa_3": 360,   # 6 horas após etapa 2
+    "etapa_4": 1380,  # 23 horas após etapa 3
+    "etapa_5": 2160,  # 36 horas após etapa 4
+    "etapa_6": 2640,  # 44 horas após etapa 5
+    "etapa_7": 4260   # 71 horas após etapa 6
 }
+
+def _normalizar_telefone_br(telefone):
+    digits = "".join(filter(str.isdigit, str(telefone or "")))
+    if not digits:
+        return None
+    if not digits.startswith("55") and len(digits) in [10, 11]:
+        return f"55{digits}"
+    return digits
+
+def _obter_clientes_com_visita_ativa(hoje_str):
+    """Retorna conjunto de 'loja_id:telefone' que já possuem visita Agendada ou Confirmada."""
+    bloqueados = set()
+    ag_stream = (
+        db.collection("agendamentos")
+        .where("Finalizado", "==", "Não")
+        .stream()
+    )
+    for ag_doc in list(ag_stream):
+        ag = ag_doc.to_dict()
+        tipo = str(ag.get("Tipo") or "").strip().upper()
+        status = str(ag.get("Status") or "").strip().lower()
+        data_visita = ag.get("Data") or ""
+        if tipo == "VISITA" and status in ["agendada", "confirmada"] and data_visita >= hoje_str:
+            tel = _normalizar_telefone_br(ag.get("Telefone"))
+            loja = ag.get("storeId") or "robmar-carros"
+            if tel:
+                bloqueados.add(f"{loja}:{tel}")
+    return bloqueados
 
 def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, clientes_processados):
     print("\n💬 [MÓDULO 2] Verificando conversas em andamento abandonadas...")
@@ -30,6 +58,9 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
     intervalos_abandono = cfg.get("intervalosAbandonoMinutos", INTERVALOS_PADRAO_ABANDONO)
     max_etapas_abandono = int(cfg.get("totalEtapasAbandono", len(intervalos_abandono)))
 
+    hoje_str = agora_br.strftime("%Y-%m-%d")
+    clientes_com_visita = _obter_clientes_com_visita_ativa(hoje_str)
+
     total_resgates = 0
 
     for loja_id in LOJAS_REDE:
@@ -39,7 +70,7 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
             cliente_id = doc.id
             chave_unica = f"{loja_id}:{cliente_id}"
 
-            if chave_unica in clientes_processados:
+            if chave_unica in clientes_processados or chave_unica in clientes_com_visita:
                 continue
 
             dados = doc.to_dict()
@@ -91,14 +122,8 @@ def processar_conversas_abandonadas(cfg, meta_data, agora_utc, agora_br, cliente
             if not janela_ok:
                 continue
 
-            # Calcula o silêncio a partir da última resposta do cliente (ou da última mensagem humana antes das reativações)
+            # Mede o silêncio a partir da ÚLTIMA mensagem enviada no chat (respeita o intervalo real entre etapas)
             ts_referencia_silencio = parse_timestamp_utc(ultima_msg.get("timestamp"))
-            if etapa_abandono > 0:
-                for m in historico:
-                    if m.get("tipoAutomacao") != "resgate_conversa_aberta":
-                        ts_referencia_silencio = parse_timestamp_utc(m.get("timestamp"))
-                        break
-
             if not ts_referencia_silencio:
                 continue
 
