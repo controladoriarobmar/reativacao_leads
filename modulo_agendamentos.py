@@ -12,6 +12,8 @@ from config_e_servicos import (
 )
 
 CHAVES_CRIACAO = ["createdAt", "dataCriacao", "dataCadastro", "criadoEm", "timestamp", "dataEntrada"]
+REMETENTES_CLIENTE = {"cliente", "client", "lead", "user", "usuario"}
+REMETENTES_AUTOMACAO = {"stella", "stella ia", "ia", "bot", "sistema", "system"}
 
 def _normalizar_telefone_br(telefone):
     digits = "".join(filter(str.isdigit, str(telefone or "")))
@@ -39,6 +41,30 @@ def _obter_data_criacao_br(ag_doc, ag_dict):
 
     return None
 
+def _humano_assumiu_conversa(historico, hoje_str, ultima_tentativa_ts):
+    """Retorna True se um atendente humano enviou mensagem hoje ou após a última tentativa da IA."""
+    for m in historico:
+        remetente = str(m.get("sender") or "").strip().lower()
+        if not remetente or remetente in REMETENTES_CLIENTE or remetente in REMETENTES_AUTOMACAO:
+            continue
+        # Se tem tipoAutomacao gravado, foi disparo automático e não humano
+        if m.get("tipoAutomacao"):
+            continue
+
+        ts_msg = parse_timestamp_utc(m.get("timestamp"))
+        if not ts_msg:
+            continue
+
+        # Se um humano falou após a última tentativa da Stella IA, bloqueia
+        if ultima_tentativa_ts and ts_msg > ultima_tentativa_ts:
+            return True
+
+        # Se um humano já falou com o cliente hoje, bloqueia o disparo automático do dia
+        if ts_msg.astimezone(FUSO_BR).strftime("%Y-%m-%d") == hoje_str:
+            return True
+
+    return False
+
 def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_processados):
     print("\n📅 [MÓDULO 1] Verificando agendamentos ativos (apenas Visitas)...")
 
@@ -62,7 +88,7 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
 
     total_disparos = 0
 
-    for ag_doc in agendamentos_stream:
+    for ag_doc in list(agendamentos_stream):
         ag = ag_doc.to_dict()
 
         # Filtra exclusivamente agendamentos do tipo VISITA
@@ -131,15 +157,19 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
         msgs_stream = (
             doc_cliente_ref.collection("mensagens")
             .order_by("timestamp", direction=firestore.Query.DESCENDING)
-            .limit(8)
+            .limit(10)
             .stream()
         )
         historico = [m.to_dict() for m in msgs_stream]
 
+        # Se um atendente humano já interagiu no chat hoje ou após a última tentativa da IA, não atropela
+        if _humano_assumiu_conversa(historico, hoje_str, ultima_tentativa_ts):
+            continue
+
         # Se o cliente respondeu após o último toque, aguarda resposta do fluxo antes de insistir
         if historico and ultima_tentativa_ts:
             ultima_msg = historico[0]
-            if (ultima_msg.get("sender") or "").lower() in ["cliente", "client", "lead", "user", "usuario"]:
+            if (ultima_msg.get("sender") or "").lower() in REMETENTES_CLIENTE:
                 ts_msg_cliente = parse_timestamp_utc(ultima_msg.get("timestamp"))
                 if ts_msg_cliente and ts_msg_cliente > ultima_tentativa_ts:
                     continue
