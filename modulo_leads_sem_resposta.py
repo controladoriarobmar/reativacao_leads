@@ -157,7 +157,8 @@ Regras obrigatórias de formato:
 2. Termine OBRIGATORIAMENTE com uma pergunta leve para incentivar a primeira resposta do cliente.
 3. NUNCA afirme ou prometa aprovação de financiamento/crédito.
 4. Não use markdown, asteriscos, aspas ou quebras de linha. Retorne apenas a frase pronta.
-5. Não tratar sobre parcelas e valores com o cliente."""
+5. Não tratar sobre parcelas e valores com o cliente.
+7. Não envie na reativação a placa dos veiculos."""
             else:
                 contexto_campanha = f"\nAnúncio/Interesse de origem: {interesse_anuncio}" if interesse_anuncio else ""
                 prompt = f"""Você é {nome_ia}, {cargo_ia} da {nome_loja}.
