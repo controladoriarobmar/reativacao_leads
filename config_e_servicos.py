@@ -44,7 +44,28 @@ NOMES_LOJAS = {
     "shineray-valqueire": "Shineray Vila Valqueire"
 }
 
+def carregar_controle_lojas():
+    """Lê o painel de controle (1 única leitura no Firestore por execução)."""
+    controle_doc = db.collection("configuracoes").document("reativacao_controle_lojas").get()
+    if not controle_doc.exists:
+        print("⚠️ Documento configuracoes/reativacao_controle_lojas não encontrado. Assumindo tudo pausado.")
+        return {"ativoGlobal": False, "lojas": {}}
+    return controle_doc.to_dict()
+
+def obter_lojas_ativas_modulo(controle_lojas, nome_modulo):
+    """Retorna a lista de storeIds ativos para um módulo específico."""
+    if not controle_lojas or not controle_lojas.get("ativoGlobal", False):
+        return []
+
+    lojas_map = controle_lojas.get("lojas", {})
+    return [
+        store_id for store_id, dados in lojas_map.items()
+        if dados.get("ativo", False) and dados.get("modulos", {}).get(nome_modulo, False)
+    ]
+
 def carregar_configuracoes():
+    controle_lojas = carregar_controle_lojas()
+
     cfg_doc = db.collection("configuracoes").document("reativacao_config").get()
     if not cfg_doc.exists:
         cfg_doc = db.collection("reativacao_config").document("padrao").get()
@@ -55,7 +76,7 @@ def carregar_configuracoes():
     if not meta_doc.exists:
         raise Exception("Documento configuracoes/crm_meta não encontrado!")
 
-    return cfg_doc.to_dict(), meta_doc.to_dict()
+    return cfg_doc.to_dict(), meta_doc.to_dict(), controle_lojas
 
 # =====================================================================
 # 2. VALIDAÇÃO DE JANELA DE CONVERSA (72H / 24H / ILIMITADO)
