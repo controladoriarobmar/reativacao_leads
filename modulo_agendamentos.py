@@ -8,7 +8,8 @@ from config_e_servicos import (
     verificar_janela_aberta,
     lead_esta_finalizado,
     chamar_gemini,
-    enviar_e_registrar_mensagem
+    enviar_e_registrar_mensagem,
+    enviar_e_registrar_template_visita_robmar
 )
 
 CHAVES_CRIACAO = ["createdAt", "dataCriacao", "dataCadastro", "criadoEm", "timestamp", "dataEntrada"]
@@ -65,8 +66,12 @@ def _humano_assumiu_conversa(historico, hoje_str, ultima_tentativa_ts):
 
     return False
 
-def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_processados):
+def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_processados, lojas_ativas):
     print("\n📅 [MÓDULO 1] Verificando agendamentos ativos (apenas Visitas)...")
+
+    if not lojas_ativas:
+        print("⏸️ [MÓDULO 1] Nenhuma loja ativa para agendamentos. Pulando.")
+        return
 
     # Janela exclusiva para confirmação de visitas: 08:00 às 17:00
     if agora_br.hour < 8 or agora_br.hour >= 17:
@@ -78,28 +83,23 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
     cargo_ia = ia_cfg.get("cargoIdentidade", "Consultora Digital de Vendas")
 
     hoje_str = agora_br.strftime("%Y-%m-%d")
+    agora_iso = agora_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
+    # QUERY OTIMIZADA: busca apenas VISITAS ativas, de hoje para frente e das lojas liberadas no painel
     agendamentos_stream = (
         db.collection("agendamentos")
         .where("Status", "==", "Agendada")
         .where("Finalizado", "==", "Não")
+        .where("Tipo", "==", "VISITA")
+        .where("storeId", "in", lojas_ativas)
+        .where("Data", ">=", hoje_str)
         .stream()
     )
 
     total_disparos = 0
 
-    for ag_doc in list(agendamentos_stream):
+    for ag_doc in agendamentos_stream:
         ag = ag_doc.to_dict()
-
-        # Filtra exclusivamente agendamentos do tipo VISITA
-        tipo_agendamento = str(ag.get("Tipo") or "").strip().upper()
-        if tipo_agendamento != "VISITA":
-            continue
-
-        # Garante que o Status seja estritamente Agendada (ignora Confirmado, Cancelado, Realizado, Reagendado)
-        status_ag = str(ag.get("Status") or "").strip().lower()
-        if status_ag != "agendada":
-            continue
 
         if str(ag.get("Confirmado", "")).lower() in ["sim", "true", "confirmado"]:
             continue
@@ -112,9 +112,6 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
         data_visita = ag.get("Data")
         hora_visita = ag.get("Hora", "10:00")
         loja_id = ag.get("storeId") or "robmar-carros"
-
-        if not data_visita or data_visita < hoje_str:
-            continue
 
         telefone = _normalizar_telefone_br(ag.get("Telefone"))
         if not telefone or f"{loja_id}:{telefone}" in clientes_processados:
@@ -178,9 +175,40 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
             dados_cliente["mediaSource"] = ag.get("Mídia")
 
         janela_ok, _, _ = verificar_janela_aberta(dados_cliente, historico, agora_utc)
+
+        # CENÁRIO A: Janela fechada -> dispara template APENAS 1x/dia e SOMENTE para robmar-carros
         if not janela_ok:
+            if loja_id != "robmar-carros":
+                continue
+
+            if ag.get("templateConfirmacaoData") == hoje_str:
+                continue
+
+            # Trava anti-duplicidade ANTES de chamar a API da Meta
+            ag_doc.reference.update({
+                "templateConfirmacaoData": hoje_str,
+                "ultimaConfirmacaoEm": agora_iso
+            })
+
+            sucesso_tpl = enviar_e_registrar_template_visita_robmar(
+                doc_cliente_ref=doc_cliente_ref,
+                dados_cliente=dados_cliente,
+                meta_data=meta_data,
+                ia_cfg=ia_cfg,
+                agora_utc=agora_utc,
+                agora_br=agora_br
+            )
+
+            if sucesso_tpl:
+                ag_doc.reference.update({"tentativasConfirmacao": tentativas + 1})
+                clientes_processados.add(f"{loja_id}:{telefone}")
+                total_disparos += 1
+            else:
+                # Se falhou na Meta, libera a flag para poder tentar novamente depois
+                ag_doc.reference.update({"templateConfirmacaoData": firestore.DELETE_FIELD})
             continue
 
+        # CENÁRIO B: Janela aberta -> envia mensagem personalizada via IA
         nome_cliente = (ag.get("Nome") or dados_cliente.get("clientName") or "Cliente").split()[0]
         veiculo = ag.get("Veículo") or "veículo de interesse"
         nome_unidade = NOMES_LOJAS.get(loja_id, ag.get("Unidade") or "nossa loja")
@@ -211,6 +239,9 @@ Não envie em hipotese alguma na mensagem de confirmação a placa do veiculo.""
         if not texto_envio:
             continue
 
+        # Trava anti-duplicidade ANTES de disparar a mensagem
+        ag_doc.reference.update({"ultimaConfirmacaoEm": agora_iso})
+
         sucesso = enviar_e_registrar_mensagem(
             doc_cliente_ref=doc_cliente_ref,
             dados_cliente=dados_cliente,
@@ -223,11 +254,7 @@ Não envie em hipotese alguma na mensagem de confirmação a placa do veiculo.""
         )
 
         if sucesso:
-            agora_iso = agora_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-            ag_doc.reference.update({
-                "ultimaConfirmacaoEm": agora_iso,
-                "tentativasConfirmacao": tentativas + 1
-            })
+            ag_doc.reference.update({"tentativasConfirmacao": tentativas + 1})
             clientes_processados.add(f"{loja_id}:{telefone}")
             total_disparos += 1
 
