@@ -24,6 +24,19 @@ def _normalizar_telefone_br(telefone):
         return f"55{digits}"
     return digits
 
+def _parse_data_visita(raw_data):
+    """Aceita 'YYYY-MM-DD' ou 'DD/MM/YYYY' e retorna (data_iso, data_br)."""
+    if not raw_data:
+        return None, ""
+    texto = str(raw_data).strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            dt = datetime.strptime(texto, fmt)
+            return dt.strftime("%Y-%m-%d"), dt.strftime("%d/%m")
+        except ValueError:
+            continue
+    return texto, texto
+
 def _obter_data_criacao_br(ag_doc, ag_dict):
     # 1. Tenta ler dos campos gravados no documento
     for chave in CHAVES_CRIACAO:
@@ -110,6 +123,7 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
             continue
 
         data_visita = ag.get("Data")
+        data_iso, data_br = _parse_data_visita(data_visita)
         hora_visita = ag.get("Hora", "10:00")
         loja_id = ag.get("storeId") or "robmar-carros"
 
@@ -119,11 +133,11 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
 
         ultima_tentativa_ts = parse_timestamp_utc(ag.get("ultimaConfirmacaoEm"))
         tentativas = int(ag.get("tentativasConfirmacao", 0))
-        is_hoje = (data_visita == hoje_str)
+        is_hoje = (data_iso == hoje_str)
 
         if is_hoje:
             try:
-                dt_visita = datetime.strptime(f"{data_visita} {hora_visita}", "%Y-%m-%d %H:%M").replace(tzinfo=FUSO_BR)
+                dt_visita = datetime.strptime(f"{data_iso} {hora_visita}", "%Y-%m-%d %H:%M").replace(tzinfo=FUSO_BR)
                 if agora_br >= dt_visita:
                     continue
             except ValueError:
@@ -212,7 +226,6 @@ def processar_agendamentos(cfg, meta_data, agora_utc, agora_br, clientes_process
         nome_cliente = (ag.get("Nome") or dados_cliente.get("clientName") or "Cliente").split()[0]
         veiculo = ag.get("Veículo") or "veículo de interesse"
         nome_unidade = NOMES_LOJAS.get(loja_id, ag.get("Unidade") or "nossa loja")
-        data_br = datetime.strptime(data_visita, "%Y-%m-%d").strftime("%d/%m")
 
         if is_hoje:
             contexto_momento = (
