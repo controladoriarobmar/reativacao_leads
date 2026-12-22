@@ -291,15 +291,18 @@ Contexto estruturado do lead:
 Histórico recente da conversa:
 {historico_str}
 
-PASSO 1 — VERIFICAÇÃO OBRIGATÓRIA DE RECUSA / DESINTERESSE (ANTI-SPAM):
+PASSO 1 — VERIFICAÇÃO OBRIGATÓRIA DE RECUSA EXPLÍCITA (ANTI-SPAM):
 Analise com atenção as mensagens do cliente acima.
-Se o cliente demonstrou que:
-- Não tem mais interesse ou desistiu da compra;
-- Vai deixar mais para frente / só no futuro / sem previsão;
-- Já comprou em outro lugar;
+Responda APENAS com a palavra exata BLOQUEAR_REATIVACAO SOMENTE se houver uma recusa EXPLÍCITA e CLARA do cliente em texto, como:
+- Disse claramente que não tem mais interesse ou desistiu da compra;
+- Disse que vai deixar mais para frente / só no futuro / sem previsão;
+- Disse que já comprou em outro lugar;
 - Pediu para parar, cancelar ou não receber mais mensagens;
-- Demonstrou irritação com as mensagens ou disse que é spam/engano;
-Responda APENAS com a palavra exata: BLOQUEAR_REATIVACAO
+- Demonstrou irritação com as mensagens ou disse que é spam/engano.
+
+ATENÇÃO (PROIBIDO BLOQUEAR):
+- NUNCA responda BLOQUEAR_REATIVACAO se o cliente apenas enviou áudio sem transcrição, ficou em silêncio ou se o histórico estiver curto/incompleto.
+- Na dúvida, NÃO bloqueie: avance para o PASSO 2 e escreva a mensagem de retomada.
 
 PASSO 2 — IDENTIFIQUE O ÚLTIMO PONTO DE IMPORTÂNCIA E CONTINUE DALI:
 Identifique exatamente onde a conversa parou e continue de forma natural como um humano:
