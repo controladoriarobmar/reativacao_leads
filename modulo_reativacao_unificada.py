@@ -44,14 +44,26 @@ def _normalizar_telefone_br(telefone):
 
 
 def _parse_last_message_time(raw_str):
-    """Converte '08/12/2026 15:02' (BR) para datetime em UTC."""
+    """Converte '08/12/2026 15:02' ou '19:15' (BR) para datetime em UTC sem quebrar o job."""
     if not raw_str or not isinstance(raw_str, str):
         return None
+    texto = raw_str.strip()
     try:
-        dt_br = datetime.strptime(raw_str.strip(), "%d/%m/%Y %H:%M").replace(tzinfo=FUSO_BR)
+        dt_br = datetime.strptime(texto, "%d/%m/%Y %H:%M").replace(tzinfo=FUSO_BR)
         return dt_br.astimezone(parse_timestamp_utc(dt_br.isoformat()).tzinfo)
     except ValueError:
-        return parse_timestamp_utc(raw_str)
+        pass
+    try:
+        hora = datetime.strptime(texto, "%H:%M")
+        agora_br = datetime.now(FUSO_BR)
+        dt_br = agora_br.replace(hour=hora.hour, minute=hora.minute, second=0, microsecond=0)
+        return dt_br.astimezone(parse_timestamp_utc(dt_br.isoformat()).tzinfo)
+    except ValueError:
+        pass
+    try:
+        return parse_timestamp_utc(texto)
+    except Exception:
+        return None
 
 
 def _obter_clientes_com_agenda_ativa(hoje_str, lojas_ativas):
