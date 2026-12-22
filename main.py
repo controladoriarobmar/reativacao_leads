@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from config_e_servicos import FUSO_BR, carregar_configuracoes, obter_lojas_ativas_modulo
 from modulo_agendamentos import processar_agendamentos
-from modulo_conversas_abertas import processar_reativacao_unificada
+from modulo_reativacao_unificada import processar_reativacao_unificada
 
 def main():
     cfg, meta_data, controle_lojas = carregar_configuracoes()
