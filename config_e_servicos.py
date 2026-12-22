@@ -355,3 +355,100 @@ def enviar_e_registrar_template_visita_robmar(doc_cliente_ref, dados_cliente, me
     })
     print(f"✅ [TEMPLATE_VISITA] Enviado para {cliente_id} | WAMID: {wamid}")
     return True
+
+def enviar_e_registrar_template_visita_outros_dias_robmar(
+    doc_cliente_ref,
+    dados_cliente,
+    meta_data,
+    ia_cfg,
+    agora_utc,
+    agora_br,
+    nome_cliente,
+    data_dia_semana,
+    hora_visita
+):
+    cliente_id = doc_cliente_ref.id
+    phone_number_id = dados_cliente.get("destinationPhoneId") or meta_data.get("phoneNumberId")
+    token = meta_data.get("token")
+    nome_ia = ia_cfg.get("identidadeNome", "Stella IA")
+
+    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json"
+    }
+    # Coordenadas aproximadas da Estrada Intendente Magalhães, 1185 - Vila Valqueire
+    payload = {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": cliente_id,
+        "type": "template",
+        "template": {
+            "name": "agendamentos_outros_dias",
+            "language": {"code": "pt_BR"},
+            "components": [
+                {
+                    "type": "header",
+                    "parameters": [
+                        {
+                            "type": "location",
+                            "location": {
+                                "latitude": -22.8794,
+                                "longitude": -43.3688,
+                                "name": "Robmar Automóveis",
+                                "address": "Estrada Intendente Magalhães, 1185 - Vila Valqueire, Rio de Janeiro - RJ"
+                            }
+                        }
+                    ]
+                },
+                {
+                    "type": "body",
+                    "parameters": [
+                        {"type": "text", "text": str(nome_cliente)},
+                        {"type": "text", "text": str(data_dia_semana)},
+                        {"type": "text", "text": str(hora_visita)}
+                    ]
+                }
+            ]
+        }
+    }
+
+    resp = requests.post(url, headers=headers, json=payload, timeout=12)
+    resp_json = resp.json()
+
+    if resp.status_code not in [200, 201]:
+        print(f"❌ Erro WhatsApp Template Outros Dias ({cliente_id}): {resp_json}")
+        return False
+
+    agora_iso = agora_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    hora_formatada = agora_br.strftime("%H:%M")
+    wamid = resp_json.get("messages", [{}])[0].get("id") or f"wamid.tpl_visita_fut_{int(agora_utc.timestamp())}"
+
+    texto_registro = (
+        f"[TEMPLATE: agendamentos_outros_dias] "
+        f"Olá, {nome_cliente}! Tudo bem? Só passando para confirmar a sua visita aqui em loja na {data_dia_semana} às {hora_visita}. "
+        f"Está tudo certinho? Já lhe enviei acima o endereço da loja certinho e só preciso da sua confirmação."
+    )
+
+    doc_cliente_ref.collection("mensagens").document(wamid).set({
+        "fileName": "",
+        "id": wamid,
+        "mediaType": "template",
+        "mediaUrl": None,
+        "sender": "stella",
+        "senderName": nome_ia,
+        "status": "sent",
+        "statusUpdatedAt": agora_iso,
+        "text": texto_registro,
+        "time": hora_formatada,
+        "timestamp": agora_iso,
+        "wamid": wamid,
+        "tipoAutomacao": "template_confirmacao_visita_futura"
+    })
+
+    doc_cliente_ref.update({
+        "ultimaReativacaoEm": agora_iso,
+        "ultimoTipoAutomacao": "template_confirmacao_visita_futura"
+    })
+    print(f"✅ [TEMPLATE_VISITA_FUTURA] Enviado para {cliente_id} ({data_dia_semana} às {hora_visita}) | WAMID: {wamid}")
+    return True
