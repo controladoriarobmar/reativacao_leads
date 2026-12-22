@@ -166,7 +166,7 @@ def processar_reativacao_unificada(
         query_clientes = (
             clientes_ref
             .where("lastMessageDirection", "==", "outbound")
-            .where("status", "not_in", STATUS_EXCLUIDOS)
+            .where("status", "not-in", STATUS_EXCLUIDOS)
         )
 
         for doc in query_clientes.stream():
