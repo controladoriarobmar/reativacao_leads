@@ -33,6 +33,42 @@ STATUS_EXCLUIDOS = ["finalizado", "vendido", "perdido", "desistiu", "cancelado",
 REMETENTES_CLIENTE = {"cliente", "client", "lead", "user", "usuario"}
 REMETENTES_LOJA = {"vendedor", "bot", "stella", "ia", "stella ia"}
 
+# Lista simples e explícita de bloqueio (evita falsos positivos da IA)
+FRASES_BLOQUEIO_EXPLICITO = (
+    # Desinteresse / desistência
+    "não tenho interesse", "nao tenho interesse",
+    "não tenho mais interesse", "nao tenho mais interesse",
+    "sem interesse",
+    "não quero", "nao quero",
+    "não quero mais", "nao quero mais",
+    "não vou querer", "nao vou querer",
+    "desisti", "desistir", "vou desistir",
+    "deixa pra lá", "deixa pra la", "deixa quieto",
+    "pode cancelar", "cancela", "cancelar atendimento",
+    "pode encerrar", "encerra o atendimento",
+    # Já comprou
+    "já comprei", "ja comprei",
+    "já fechei", "ja fechei",
+    "comprei em outro", "fechei em outro", "comprei outro",
+    "não preciso mais", "nao preciso mais",
+    # Pedido para parar / spam / engano
+    "para de mandar", "pare de mandar",
+    "não me mande", "nao me mande",
+    "não manda mais", "nao manda mais",
+    "não mande mais", "nao mande mais",
+    "não me ligue", "nao me ligue",
+    "me remove", "remove meu número", "remove meu numero", "remover meu número",
+    "tira meu número", "tira meu numero", "excluir meu número",
+    "número errado", "numero errado", "foi engano", "engano",
+    "é spam", "spam", "vou bloquear", "bloquear", "denunciar",
+    # Adiamento longo / sem previsão
+    "só ano que vem", "so ano que vem",
+    "só pro ano que vem", "so pro ano que vem",
+    "sem previsão", "sem previsao",
+    "não vou comprar agora", "nao vou comprar agora",
+    "mais pra frente te chamo", "quando quiser eu chamo",
+)
+
 
 def _normalizar_telefone_br(telefone):
     digits = "".join(filter(str.isdigit, str(telefone or "")))
@@ -64,6 +100,20 @@ def _parse_last_message_time(raw_str):
         return parse_timestamp_utc(texto)
     except Exception:
         return None
+
+
+def _cliente_pediu_bloqueio_explicito(historico):
+    """Verifica apenas na última mensagem de texto enviada pelo cliente se há recusa clara."""
+    for m in historico:
+        if (m.get("sender") or "").lower() in REMETENTES_CLIENTE:
+            texto = (m.get("text") or "").strip().lower()
+            if not texto:
+                return None  # Ignora áudio sem transcrição / mídia
+            for frase in FRASES_BLOQUEIO_EXPLICITO:
+                if frase in texto:
+                    return frase
+            return None
+    return None
 
 
 def _obter_clientes_com_agenda_ativa(hoje_str, lojas_ativas):
@@ -165,7 +215,7 @@ def processar_reativacao_unificada(
 
     total_resgates = 0
     total_leads_novos = 0
-    total_bloqueados_ia = 0
+    total_bloqueados_kw = 0
 
     for loja_id in todas_lojas:
         pode_conversa = loja_id in set_conversas
@@ -241,6 +291,18 @@ def processar_reativacao_unificada(
                 if not pode_conversa or qtd_hoje >= 2:
                     continue
 
+                # Trava anti-spam simples por palavra-chave explícita (0 chamadas à IA)
+                frase_bloqueio = _cliente_pediu_bloqueio_explicito(historico)
+                if frase_bloqueio:
+                    doc.reference.update({
+                        "reativacaoBloqueada": True,
+                        "motivoBloqueioReativacao": f"palavra_chave:{frase_bloqueio}",
+                        "bloqueadoReativacaoEm": agora_iso
+                    })
+                    print(f"🛑 [ANTI-SPAM KW] {chave_unica} bloqueado por recusa explícita ('{frase_bloqueio}').")
+                    total_bloqueados_kw += 1
+                    continue
+
                 etapa_abandono = int(dados.get("abandonoEtapa", 0))
                 if etapa_abandono > 0 and ts_ultima_reat:
                     ts_ultima_cliente = None
@@ -291,20 +353,7 @@ Contexto estruturado do lead:
 Histórico recente da conversa:
 {historico_str}
 
-PASSO 1 — VERIFICAÇÃO OBRIGATÓRIA DE RECUSA EXPLÍCITA (ANTI-SPAM):
-Analise com atenção as mensagens do cliente acima.
-Responda APENAS com a palavra exata BLOQUEAR_REATIVACAO SOMENTE se houver uma recusa EXPLÍCITA e CLARA do cliente em texto, como:
-- Disse claramente que não tem mais interesse ou desistiu da compra;
-- Disse que vai deixar mais para frente / só no futuro / sem previsão;
-- Disse que já comprou em outro lugar;
-- Pediu para parar, cancelar ou não receber mais mensagens;
-- Demonstrou irritação com as mensagens ou disse que é spam/engano.
-
-ATENÇÃO (PROIBIDO BLOQUEAR):
-- NUNCA responda BLOQUEAR_REATIVACAO se o cliente apenas enviou áudio sem transcrição, ficou em silêncio ou se o histórico estiver curto/incompleto.
-- Na dúvida, NÃO bloqueie: avance para o PASSO 2 e escreva a mensagem de retomada.
-
-PASSO 2 — IDENTIFIQUE O ÚLTIMO PONTO DE IMPORTÂNCIA E CONTINUE DALI:
+OBJETIVO — IDENTIFIQUE O ÚLTIMO PONTO DE IMPORTÂNCIA E CONTINUE DALI:
 Identifique exatamente onde a conversa parou e continue de forma natural como um humano:
 - Se parou PEDINDO DADOS (CPF, CNH, nascimento, renda, e-mail etc.): retome pedindo especificamente o dado que ficou pendente de forma leve.
 - Se parou APRESENTANDO UM PRODUTO: cite o modelo (sem placa) e pergunte o que achou ou se prefere ver outra opção.
@@ -323,16 +372,6 @@ Regras obrigatórias de estilo:
                     continue
 
                 texto_limpo = " ".join(texto_envio.splitlines()).strip()
-
-                if "BLOQUEAR_REATIVACAO" in texto_limpo.upper():
-                    doc.reference.update({
-                        "reativacaoBloqueada": True,
-                        "motivoBloqueioReativacao": "ia_detectou_recusa_ou_desinteresse",
-                        "bloqueadoReativacaoEm": agora_iso
-                    })
-                    print(f"🛑 [ANTI-SPAM] {chave_unica} bloqueado pela IA (recusa/desinteresse detectado).")
-                    total_bloqueados_ia += 1
-                    continue
 
                 nova_qtd_hoje = qtd_hoje + 1
                 doc.reference.update({
@@ -549,5 +588,5 @@ Regras obrigatórias:
         f"🚀 [REATIVAÇÃO UNIFICADA] Concluído. "
         f"Conversas retomadas: {total_resgates} | "
         f"Leads novos reativados: {total_leads_novos} | "
-        f"Bloqueados pela IA (anti-spam): {total_bloqueados_ia}"
+        f"Bloqueados por palavra-chave: {total_bloqueados_kw}"
     )
