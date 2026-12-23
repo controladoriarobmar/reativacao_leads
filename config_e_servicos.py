@@ -90,10 +90,13 @@ def _normalizar_texto(texto):
 def parse_timestamp_utc(raw_ts):
     if not raw_ts:
         return None
-    dt = dateutil.parser.isoparse(raw_ts) if isinstance(raw_ts, str) else raw_ts
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    try:
+        dt = dateutil.parser.isoparse(raw_ts) if isinstance(raw_ts, str) else raw_ts
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
 
 def obter_limite_janela_horas(media_source):
     src = _normalizar_texto(media_source)
@@ -218,37 +221,141 @@ def chamar_gemini(prompt, ia_cfg):
     return chamar_claude(prompt, ia_cfg)
 
 # =====================================================================
-# 4. DISPARO WHATSAPP CLOUD API E REGISTRO NO HISTÓRICO
+# 4. ROTEAMENTO & DISPARO (WHATSAPP CLOUD API / INSTAGRAM DIRECT)
 # =====================================================================
-def enviar_e_registrar_mensagem(doc_cliente_ref, dados_cliente, texto, meta_data, ia_cfg, agora_utc, agora_br, tipo_acao, metadados_extra=None):
-    cliente_id = doc_cliente_ref.id
-    phone_number_id = dados_cliente.get("destinationPhoneId") or meta_data.get("phoneNumberId")
-    token = meta_data.get("token")
-    nome_ia = ia_cfg.get("identidadeNome", "Stella IA")
+def _detectar_canal_envio(cliente_id, dados_cliente):
+    """Identifica se o cliente é Instagram Direct ou WhatsApp sem leituras extras."""
+    media_src = _normalizar_texto(dados_cliente.get("mediaSource") or dados_cliente.get("midia") or "")
+    canal_doc = _normalizar_texto(dados_cliente.get("channel") or dados_cliente.get("canal") or "")
 
-    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    if media_src == "instagram" or canal_doc == "instagram":
+        return "instagram"
+
+    # IGSIDs do Instagram costumam ter 15 a 17 dígitos e não são telefones BR (55 + 10/11 dígitos)
+    cid = str(cliente_id or "").strip()
+    if cid.isdigit() and len(cid) > 13:
+        return "instagram"
+
+    return "whatsapp"
+
+def _obter_credenciais_instagram(loja_id, dados_cliente, meta_data):
+    """Busca (page_id/ig_id, token) da loja no meta_data já em memória (0 leituras extras)."""
+    mapa_ig = meta_data.get("instagram") or meta_data.get("redesSociais") or {}
+    cfg_loja = mapa_ig.get(loja_id) if isinstance(mapa_ig, dict) else None
+
+    if not cfg_loja and isinstance(meta_data.get("tokensPorLoja"), dict):
+        cfg_loja = meta_data["tokensPorLoja"].get(loja_id)
+
+    page_id = None
+    token = None
+
+    if isinstance(cfg_loja, dict):
+        page_id = (
+            cfg_loja.get("igId")
+            or cfg_loja.get("pageId")
+            or cfg_loja.get("page_id")
+            or cfg_loja.get("instagramId")
+        )
+        token = (
+            cfg_loja.get("token")
+            or cfg_loja.get("accessToken")
+            or cfg_loja.get("pageToken")
+        )
+
+    # Fallbacks diretos no documento do cliente ou raiz do crm_meta
+    if not page_id:
+        page_id = (
+            dados_cliente.get("destinationIgId")
+            or dados_cliente.get("destinationPageId")
+            or dados_cliente.get("pageId")
+            or dados_cliente.get("igId")
+            or meta_data.get("instagramPageId")
+        )
+    if not token:
+        token = (
+            meta_data.get("instagramToken")
+            or meta_data.get("pageToken")
+            or meta_data.get("token")
+        )
+
+    return page_id, token
+
+def _enviar_instagram_direct(cliente_id, loja_id, dados_cliente, texto, meta_data):
+    """Envia mensagem de texto via Instagram Messaging API."""
+    page_id, token = _obter_credenciais_instagram(loja_id, dados_cliente, meta_data)
+    if not page_id or not token:
+        print(f"⚠️ [INSTAGRAM] Loja '{loja_id}' sem page_id/token configurado em configuracoes/crm_meta. Pulando {cliente_id}.")
+        return False, None
+
+    url = f"https://graph.facebook.com/v21.0/{page_id}/messages"
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json"
     }
     payload = {
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": cliente_id,
-        "type": "text",
-        "text": {"preview_url": False, "body": texto}
+        "recipient": {"id": str(cliente_id)},
+        "message": {"text": texto}
     }
 
     resp = requests.post(url, headers=headers, json=payload, timeout=12)
     resp_json = resp.json()
 
     if resp.status_code not in [200, 201]:
-        print(f"❌ Erro WhatsApp API ({cliente_id}): {resp_json}")
-        return False
+        print(f"❌ Erro Instagram API ({loja_id} -> {cliente_id}): {resp_json}")
+        return False, None
+
+    msg_id = resp_json.get("message_id")
+    return True, msg_id
+
+def enviar_e_registrar_mensagem(doc_cliente_ref, dados_cliente, texto, meta_data, ia_cfg, agora_utc, agora_br, tipo_acao, metadados_extra=None):
+    cliente_id = doc_cliente_ref.id
+    nome_ia = ia_cfg.get("identidadeNome", "Stella IA")
+
+    # Deduz a loja pelo próprio caminho do documento (conversas/{loja_id}/clientes/{cliente_id})
+    loja_id = dados_cliente.get("storeId")
+    if not loja_id:
+        try:
+            loja_id = doc_cliente_ref.parent.parent.id
+        except Exception:
+            loja_id = "robmar-carros"
+
+    canal = _detectar_canal_envio(cliente_id, dados_cliente)
+
+    if canal == "instagram":
+        sucesso_ig, msg_id = _enviar_instagram_direct(cliente_id, loja_id, dados_cliente, texto, meta_data)
+        if not sucesso_ig:
+            return False
+        wamid = msg_id or f"ig.{tipo_acao}_{int(agora_utc.timestamp())}"
+        tag_log = f"{tipo_acao.upper()} | INSTAGRAM"
+    else:
+        phone_number_id = dados_cliente.get("destinationPhoneId") or meta_data.get("phoneNumberId")
+        token = meta_data.get("token")
+
+        url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": cliente_id,
+            "type": "text",
+            "text": {"preview_url": False, "body": texto}
+        }
+
+        resp = requests.post(url, headers=headers, json=payload, timeout=12)
+        resp_json = resp.json()
+
+        if resp.status_code not in [200, 201]:
+            print(f"❌ Erro WhatsApp API ({cliente_id}): {resp_json}")
+            return False
+
+        wamid = resp_json.get("messages", [{}])[0].get("id") or f"wamid.{tipo_acao}_{int(agora_utc.timestamp())}"
+        tag_log = tipo_acao.upper()
 
     agora_iso = agora_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     hora_formatada = agora_br.strftime("%H:%M")
-    wamid = resp_json.get("messages", [{}])[0].get("id") or f"wamid.{tipo_acao}_{int(agora_utc.timestamp())}"
 
     doc_cliente_ref.collection("mensagens").document(wamid).set({
         "fileName": "",
@@ -263,7 +370,8 @@ def enviar_e_registrar_mensagem(doc_cliente_ref, dados_cliente, texto, meta_data
         "time": hora_formatada,
         "timestamp": agora_iso,
         "wamid": wamid,
-        "tipoAutomacao": tipo_acao
+        "tipoAutomacao": tipo_acao,
+        "canal": canal
     })
 
     update_data = {
@@ -274,7 +382,7 @@ def enviar_e_registrar_mensagem(doc_cliente_ref, dados_cliente, texto, meta_data
         update_data.update(metadados_extra)
 
     doc_cliente_ref.update(update_data)
-    print(f"✅ [{tipo_acao.upper()}] Enviado para {cliente_id} | WAMID: {wamid}")
+    print(f"✅ [{tag_log}] Enviado para {cliente_id} | ID: {wamid}")
     return True
 
 def enviar_e_registrar_template_visita_robmar(doc_cliente_ref, dados_cliente, meta_data, ia_cfg, agora_utc, agora_br):
