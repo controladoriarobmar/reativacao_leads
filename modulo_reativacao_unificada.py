@@ -55,7 +55,6 @@ FRASES_BLOQUEIO_EXPLICITO = (
     "para de mandar", "pare de mandar",
     "não me mande", "nao me mande",
     "não manda mais", "nao manda mais",
-    "não mande mais", "nao mande mais",
     "não me ligue", "nao me ligue",
     "me remove", "remove meu número", "remove meu numero", "remover meu número",
     "tira meu número", "tira meu numero", "excluir meu número",
@@ -77,6 +76,19 @@ def _normalizar_telefone_br(telefone):
     if not digits.startswith("55") and len(digits) in [10, 11]:
         return f"55{digits}"
     return digits
+
+
+def _parse_data_agenda_iso(raw_data):
+    """Aceita 'YYYY-MM-DD' ou 'DD/MM/YYYY' e retorna string ISO 'YYYY-MM-DD'."""
+    if not raw_data:
+        return None
+    texto = str(raw_data).strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(texto, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
 
 
 def _parse_last_message_time(raw_str):
@@ -119,15 +131,17 @@ def _cliente_pediu_bloqueio_explicito(historico):
 def _obter_clientes_com_agenda_ativa(hoje_str, lojas_ativas):
     """Bloqueia cliente que tenha QUALQUER agenda em aberto (Finalizado == 'Não') de hoje em diante."""
     bloqueados = set()
-    ag_stream = (
+    ag_docs = (
         db.collection("agendamentos")
         .where("Finalizado", "==", "Não")
         .where("storeId", "in", lojas_ativas)
-        .where("Data", ">=", hoje_str)
-        .stream()
+        .get()
     )
-    for ag_doc in ag_stream:
+    for ag_doc in ag_docs:
         ag = ag_doc.to_dict()
+        data_iso = _parse_data_agenda_iso(ag.get("Data"))
+        if data_iso and data_iso < hoje_str:
+            continue
         tel = _normalizar_telefone_br(ag.get("Telefone"))
         loja = ag.get("storeId") or "robmar-carros"
         if tel:
@@ -224,14 +238,15 @@ def processar_reativacao_unificada(
 
         clientes_ref = db.collection("conversas").document(loja_id).collection("clientes")
 
-        # ÚNICA QUERY NO FIRESTORE: apenas leads ativos aguardando resposta do cliente
+        # ÚNICA QUERY NO FIRESTORE: .get() fecha a conexão na hora (evita 504 DeadlineExceeded e erro _retry)
         query_clientes = (
             clientes_ref
             .where("lastMessageDirection", "==", "outbound")
             .where("status", "not-in", STATUS_EXCLUIDOS)
         )
+        docs_clientes = list(query_clientes.get())
 
-        for doc in query_clientes.stream():
+        for doc in docs_clientes:
             cliente_id = doc.id
             chave_unica = f"{loja_id}:{cliente_id}"
 
@@ -239,6 +254,8 @@ def processar_reativacao_unificada(
                 continue
 
             dados = doc.to_dict()
+            dados.setdefault("storeId", loja_id)
+
             if lead_esta_finalizado(dados) or dados.get("reativacaoBloqueada") is True:
                 continue
 
@@ -263,14 +280,14 @@ def processar_reativacao_unificada(
             if not is_social_direto and ts_ref_doc and ts_ref_doc < limite_recente_utc:
                 continue
 
-            # ÚNICA LEITURA DAS 12 MENSAGENS
-            msgs_stream = (
+            # ÚNICA LEITURA DAS 12 MENSAGENS (.get() em vez de .stream())
+            msgs_docs = (
                 doc.reference.collection("mensagens")
                 .order_by("timestamp", direction=firestore.Query.DESCENDING)
                 .limit(12)
-                .stream()
+                .get()
             )
-            historico = [m.to_dict() for m in msgs_stream]
+            historico = [m.to_dict() for m in msgs_docs]
             if not historico:
                 continue
 
